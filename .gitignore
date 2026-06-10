@@ -1,0 +1,18 @@
+# Vendored external dependencies (fetched + built via tools/setup.sh)
+vendor/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+.pytest_cache/
+
+# Build artifacts
+*.dylib
+*.so
+*.o
+*.a
+
+# OS
+.DS_Store
