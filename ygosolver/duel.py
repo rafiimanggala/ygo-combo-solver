@@ -69,7 +69,8 @@ class Option:
             "summon": "Normal Summon", "spsummon": "Special Summon", "activate": "Activate",
             "set": "Set S/T", "mset": "Set Monster", "repos": "Reposition",
             "chain": "Chain", "to_bp": "Enter Battle", "to_ep": "End Phase",
-            "end": "End Phase", "decline": "Decline",
+            "end": "End Phase", "decline": "Decline", "target": "Choose",
+            "option": "Option",
         }.get(self.kind, self.kind)
         return f"{base}: {self.name}" if self.code else base
 
@@ -231,6 +232,13 @@ class Duel:
                 mtype, payload = msgs[-1]
                 decision = self._parse_decision(mtype, payload)
                 if decision.branchable and decision.options:
+                    # Auto-pass chain windows that offer nothing but "decline"
+                    # (no real combo branch there) to keep the search tree lean.
+                    if mtype == MSG_SELECT_CHAIN and not any(
+                        o.kind == "chain" for o in decision.options
+                    ):
+                        self.respond(decision.options[0].response)
+                        continue
                     return decision
                 self.respond(self._default_response(mtype, payload))
             # CONTINUE: keep processing.
@@ -245,10 +253,47 @@ class Duel:
             return self._parse_idlecmd(payload)
         if mtype == MSG_SELECT_CHAIN:
             return self._parse_chain(payload)
-        # Not yet branched/handled explicitly -> surface raw for the driver.
+        if mtype == MSG_SELECT_CARD:
+            d = self._parse_select_card(payload)
+            if d is not None:
+                return d
+        if mtype == MSG_SELECT_OPTION:
+            return self._parse_option(payload)
+        # Not branched -> auto-handled by default policy.
         r = Reader(payload)
         player = r.u8() if payload else 0
         return Decision(msg=mtype, player=player, options=[], branchable=False, raw=payload)
+
+    def _parse_select_card(self, payload: bytes) -> Decision | None:
+        """Branch single-card selections (pick one of several / optional one).
+        Multi-card selections fall through to the default policy."""
+        r = Reader(payload)
+        player = r.u8()
+        cancelable = r.u8()
+        mn = r.u32()
+        mx = r.u32()
+        count = r.u32()
+        if not (mx == 1 and mn <= 1 and count > 1):
+            return None                      # not a single-choice: let default handle
+        opts: list[Option] = []
+        for i in range(count):
+            code = r.u32()
+            r.u8(); r.u8(); r.u32(); r.u32()              # loc_info
+            opts.append(Option(kind="target", code=code, name=self.db.name(code),
+                               index=i, response=self._resp_cards([i])))
+        if mn == 0:
+            opts.append(Option(kind="decline", name="(none)",
+                               response=self._resp_cards([])))
+        return Decision(msg=MSG_SELECT_CARD, player=player, options=opts, raw=payload)
+
+    def _parse_option(self, payload: bytes) -> Decision:
+        r = Reader(payload)
+        player = r.u8()
+        count = r.u8()
+        opts = [Option(kind="option", name=f"option {i}", index=i,
+                      response=Writer().i32(i).value()) for i in range(count)]
+        return Decision(msg=MSG_SELECT_OPTION, player=player, options=opts,
+                        branchable=count > 1, raw=payload)
 
     def _parse_idlecmd(self, payload: bytes) -> Decision:
         r = Reader(payload)
